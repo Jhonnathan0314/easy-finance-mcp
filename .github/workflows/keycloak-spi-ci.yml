@@ -1,21 +1,21 @@
-name: EF-20A Keycloak User Storage
+name: Keycloak User Storage SPI
 
 on:
   push:
     paths:
-      - 'EF-20/keycloak-user-storage-spi/**'
-      - 'easy-finance-backend/src/main/java/com/easyfinance/mcp/**'
+      - 'keycloak-user-storage-spi/**'
+      - '.github/workflows/keycloak-spi-ci.yml'
   pull_request:
     paths:
-      - 'EF-20/keycloak-user-storage-spi/**'
-      - 'easy-finance-backend/src/main/java/com/easyfinance/mcp/**'
+      - 'keycloak-user-storage-spi/**'
+      - '.github/workflows/keycloak-spi-ci.yml'
 
 jobs:
   build:
     runs-on: ubuntu-latest
     defaults:
       run:
-        working-directory: EF-20/keycloak-user-storage-spi
+        working-directory: keycloak-user-storage-spi
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-java@v4

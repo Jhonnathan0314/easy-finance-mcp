@@ -1,0 +1,8 @@
+com/easyfinance/mcp/keycloak/EasyFinanceUserStorageProvider.class
+com/easyfinance/mcp/keycloak/EasyFinanceUserStorageProvider$Factory.class
+com/easyfinance/mcp/keycloak/EasyFinanceIdentityClient.class
+com/easyfinance/mcp/keycloak/EasyFinanceIdentityClient$Credentials.class
+com/easyfinance/mcp/keycloak/EasyFinanceIdentityClient$Identity.class
+com/easyfinance/mcp/keycloak/EasyFinanceIdentityClient$Lookup.class
+com/easyfinance/mcp/keycloak/EasyFinanceUserStorageProvider$Adapter.class
+com/easyfinance/mcp/keycloak/EasyFinanceIdentityClient$LookupById.class
