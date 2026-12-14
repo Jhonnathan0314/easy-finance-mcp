@@ -74,11 +74,13 @@ public final class EasyFinanceUserStorageProvider implements UserStorageProvider
         }
         @Override public String getFirstAttribute(String name) {
             if ("ef_user_id".equals(name)) return value.userId().toString();
+            if ("ef_participant_id".equals(name)) return value.participantId().toString();
             return super.getFirstAttribute(name);
         }
         @Override public Map<String, List<String>> getAttributes() {
             Map<String, List<String>> attributes = new HashMap<>(super.getAttributes());
             attributes.put("ef_user_id", List.of(value.userId().toString()));
+            attributes.put("ef_participant_id", List.of(value.participantId().toString()));
             return attributes;
         }
         @Override public boolean isEmailVerified() { return true; }

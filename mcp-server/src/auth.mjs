@@ -43,7 +43,7 @@ export class OAuthResourceServer {
       if (!response.ok || !(await response.json()).active) throw new AuthError(401, 'REVOKED_TOKEN', 'The access token is revoked or inactive.');
     }
     return { subject, scopes: [...scopes], issuer: payload.iss, claims: {
-      participantId: payload.participant_id ?? payload.participantId ?? null,
+      participantId: payload.participant_id ?? payload.participantId ?? payload.ef_participant_id ?? null,
       userId: payload.ef_user_id ?? payload.user_id ?? null
     } };
   }
