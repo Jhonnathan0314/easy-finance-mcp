@@ -87,6 +87,16 @@ test('returns an MCP authentication result for financial calls without a bearer'
   } finally { server.close(); }
 });
 
+test('returns an OAuth challenge for an anonymous empty MCP probe', async () => {
+  const { server, url } = await start();
+  try {
+    const response = await fetch(`${url}/mcp`, { method: 'POST', headers: { 'content-type': 'application/json' } });
+    assert.equal(response.status, 401);
+    assert.match(response.headers.get('www-authenticate'), /resource_metadata/);
+    assert.match(response.headers.get('www-authenticate'), /error_description/);
+  } finally { server.close(); }
+});
+
 test('returns Streamable HTTP protocol metadata for MCP negotiation', async () => {
   const { server, url } = await start();
   try {

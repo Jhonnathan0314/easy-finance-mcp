@@ -27,7 +27,13 @@ export function createApp({ config = loadConfig(), auth, backend, limiter, audit
     let body;
     try { body = await readJson(request, config.maxRequestBytes); }
     catch (error) { logRequestDiagnostic(request, correlationId, { parseError: error.code || 'INVALID_JSON' }); return json(response, error.code === 'PAYLOAD_TOO_LARGE' ? 413 : 400, { error: error.code || 'INVALID_JSON', correlationId }); }
-    if (!body || body.jsonrpc !== '2.0' || typeof body.method !== 'string') { logRequestDiagnostic(request, correlationId, { invalidJsonRpc: true, bodyType: Array.isArray(body) ? 'array' : typeof body, bodyKeys: body && typeof body === 'object' && !Array.isArray(body) ? Object.keys(body).slice(0, 20) : [] }); return json(response, 400, rpcError(null, -32600, 'Invalid JSON-RPC request.')); }
+    if (!body || body.jsonrpc !== '2.0' || typeof body.method !== 'string') {
+      if (!request.headers.authorization && body && typeof body === 'object' && !Array.isArray(body) && Object.keys(body).length === 0) {
+        response.setHeader('WWW-Authenticate', oauth.challenge({ error: 'invalid_token', errorDescription: 'Authentication is required to access the MCP server.' }));
+        return json(response, 401, { error: 'UNAUTHENTICATED', message: 'Authentication is required to access the MCP server.', correlationId });
+      }
+      logRequestDiagnostic(request, correlationId, { invalidJsonRpc: true, bodyType: Array.isArray(body) ? 'array' : typeof body, bodyKeys: body && typeof body === 'object' && !Array.isArray(body) ? Object.keys(body).slice(0, 20) : [] }); return json(response, 400, rpcError(null, -32600, 'Invalid JSON-RPC request.'));
+    }
     response.setHeader('MCP-Protocol-Version', body.params?.protocolVersion || '2025-03-26');
     const anonymousMethods = new Set(['initialize', 'notifications/initialized', 'tools/list']);
     if (anonymousMethods.has(body.method)) {
