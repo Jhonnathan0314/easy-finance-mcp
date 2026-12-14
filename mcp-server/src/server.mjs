@@ -26,8 +26,8 @@ export function createApp({ config = loadConfig(), auth, backend, limiter, audit
     if (request.headers.origin && config.allowedOrigins?.length && !config.allowedOrigins.includes(request.headers.origin)) return json(response, 403, { error: 'ORIGIN_NOT_ALLOWED', correlationId });
     let body;
     try { body = await readJson(request, config.maxRequestBytes); }
-    catch (error) { return json(response, error.code === 'PAYLOAD_TOO_LARGE' ? 413 : 400, { error: error.code || 'INVALID_JSON', correlationId }); }
-    if (!body || body.jsonrpc !== '2.0' || typeof body.method !== 'string') return json(response, 400, rpcError(null, -32600, 'Invalid JSON-RPC request.'));
+    catch (error) { logRequestDiagnostic(request, correlationId, { parseError: error.code || 'INVALID_JSON' }); return json(response, error.code === 'PAYLOAD_TOO_LARGE' ? 413 : 400, { error: error.code || 'INVALID_JSON', correlationId }); }
+    if (!body || body.jsonrpc !== '2.0' || typeof body.method !== 'string') { logRequestDiagnostic(request, correlationId, { invalidJsonRpc: true, bodyType: Array.isArray(body) ? 'array' : typeof body, bodyKeys: body && typeof body === 'object' && !Array.isArray(body) ? Object.keys(body).slice(0, 20) : [] }); return json(response, 400, rpcError(null, -32600, 'Invalid JSON-RPC request.')); }
     response.setHeader('MCP-Protocol-Version', body.params?.protocolVersion || '2025-03-26');
     const anonymousMethods = new Set(['initialize', 'notifications/initialized', 'tools/list']);
     if (anonymousMethods.has(body.method)) {
@@ -85,6 +85,10 @@ function readJson(request, maxBytes = 1_000_000) { return new Promise((resolve, 
 function publicJwk(jwk) {
   const allowed = ['kty', 'use', 'key_ops', 'alg', 'kid', 'x5c', 'x5t', 'x5t#S256', 'n', 'e', 'crv', 'x', 'y'];
   return Object.fromEntries(Object.entries(jwk).filter(([key]) => allowed.includes(key)));
+}
+
+function logRequestDiagnostic(request, correlationId, extra) {
+  console.warn(JSON.stringify({ event: 'mcp_request_rejected', correlationId, method: request.method, url: request.url, contentType: request.headers['content-type'] || null, contentEncoding: request.headers['content-encoding'] || null, contentLength: request.headers['content-length'] || null, transferEncoding: request.headers['transfer-encoding'] || null, accept: request.headers.accept || null, protocolVersion: request.headers['mcp-protocol-version'] || null, userAgent: request.headers['user-agent'] || null, ...extra }));
 }
 
 if (import.meta.url === `file://${process.argv[1]}`) {
