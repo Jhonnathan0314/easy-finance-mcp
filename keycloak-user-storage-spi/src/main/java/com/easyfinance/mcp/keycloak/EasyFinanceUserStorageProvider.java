@@ -58,8 +58,17 @@ public final class EasyFinanceUserStorageProvider implements UserStorageProvider
         @Override public String getUsername() { return value.email(); }
         @Override public void setUsername(String username) { throw new UnsupportedOperationException("Read-only federated identity"); }
         @Override public String getEmail() { return value.email(); }
-        @Override public String getFirstName() { return value.fullName(); }
-        @Override public String getLastName() { return ""; }
+        @Override public String getFirstName() {
+            String fullName = value.fullName() == null ? "User" : value.fullName().trim();
+            int separator = fullName.indexOf(' ');
+            return separator < 0 ? fullName : fullName.substring(0, separator);
+        }
+        @Override public String getLastName() {
+            String fullName = value.fullName() == null ? "User" : value.fullName().trim();
+            int separator = fullName.indexOf(' ');
+            return separator < 0 ? "User" : fullName.substring(separator + 1).trim();
+        }
+        @Override public boolean isEmailVerified() { return true; }
         @Override public boolean isEnabled() { return true; }
     }
 
