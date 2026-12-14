@@ -23,14 +23,31 @@ export function createApp({ config = loadConfig(), auth, backend, limiter, audit
     if (request.url === '/.well-known/oauth-authorization-server' && request.method === 'GET') return json(response, 200, { issuer: config.issuer, authorization_endpoint: config.authorizationEndpoint, token_endpoint: config.tokenEndpoint, revocation_endpoint: config.revocationEndpoint || undefined, response_types_supported: ['code'], grant_types_supported: ['authorization_code', 'refresh_token'], token_endpoint_auth_methods_supported: ['none', 'private_key_jwt'], code_challenge_methods_supported: ['S256'], scopes_supported: config.requiredScopes });
     if (request.url === '/health' && request.method === 'GET') return json(response, 200, { status: 'UP', mode: 'read-only' });
     if (request.url !== '/mcp' || request.method !== 'POST') return json(response, 404, { error: 'NOT_FOUND', correlationId });
-    const identity = await authenticate(oauth, request, response);
-    if (!identity) return;
-    if (request.headers.origin && config.allowedOrigins?.length && !config.allowedOrigins.includes(request.headers.origin)) return json(response, 403, { error: 'ORIGIN_NOT_ALLOWED', correlationId });
-    if (!rateLimiter.allow(`${identity.subject}:${request.socket.remoteAddress || 'unknown'}`)) return json(response, 429, { error: 'RATE_LIMITED', correlationId });
     let body;
     try { body = await readJson(request, config.maxRequestBytes); }
     catch (error) { return json(response, error.code === 'PAYLOAD_TOO_LARGE' ? 413 : 400, { error: error.code || 'INVALID_JSON', correlationId }); }
     if (!body || body.jsonrpc !== '2.0' || typeof body.method !== 'string') return json(response, 400, rpcError(null, -32600, 'Invalid JSON-RPC request.'));
+    const anonymousMethods = new Set(['initialize', 'notifications/initialized', 'tools/list']);
+    if (anonymousMethods.has(body.method)) {
+      try {
+        const result = await dispatch(body, null, backendClient, correlationId);
+        if (body.id === undefined) return response.writeHead(202).end();
+        return json(response, 200, { jsonrpc: '2.0', id: body.id, result });
+      } catch (error) {
+        return json(response, 200, { jsonrpc: '2.0', id: body.id ?? null, error: { code: -32603, message: 'Internal error.' } });
+      }
+    }
+    if (body.method === 'tools/call' && !request.headers.authorization) {
+      return json(response, 200, { jsonrpc: '2.0', id: body.id ?? null, result: {
+        isError: true,
+        content: [{ type: 'text', text: 'Authentication is required to call financial tools.' }],
+        _meta: { 'mcp/www_authenticate': oauth.challenge() }
+      } });
+    }
+    const identity = await authenticate(oauth, request, response);
+    if (!identity) return;
+    if (request.headers.origin && config.allowedOrigins?.length && !config.allowedOrigins.includes(request.headers.origin)) return json(response, 403, { error: 'ORIGIN_NOT_ALLOWED', correlationId });
+    if (!rateLimiter.allow(`${identity.subject}:${request.socket.remoteAddress || 'unknown'}`)) return json(response, 429, { error: 'RATE_LIMITED', correlationId });
     try {
       const result = await dispatch(body, identity, backendClient, correlationId);
       if (body.id === undefined) return response.writeHead(202).end();

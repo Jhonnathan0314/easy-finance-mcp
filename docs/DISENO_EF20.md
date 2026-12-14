@@ -288,7 +288,7 @@ Compatibilidad real con ChatGPT: OpenAI documenta que ChatGPT usa Authorization 
 
 Configuración propuesta:
 
-- Realm separado `easy-finance`; issuer HTTPS estable y audience `easy-finance-mcp`.
+- Realm separado `easy-finance`; issuer HTTPS estable y audience canónica `https://mcp-easyfinance.justeasyproject.com/mcp`. La audiencia de la delegación interna MCP→backend permanece `easy-finance-backend`.
 - Cliente MCP público con Authorization Code + PKCE `S256`; no client secret en ChatGPT.
 - Scopes iniciales: `openid`, `profile` mínimo y `finance:read`. No incluir scopes de escritura en EF-20A.
 - Claims mínimos: `sub` federado estable, `email` sólo si la herramienta lo necesita y `scope`; no confiar en roles de cuenta dentro del token.

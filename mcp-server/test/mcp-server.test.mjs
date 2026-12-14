@@ -17,7 +17,7 @@ const config = {
   tokenEndpoint: 'https://issuer.test/token',
   revocationEndpoint: 'https://issuer.test/revoke',
   jwksUri: 'https://issuer.test/jwks',
-  audience: 'easy-finance-mcp',
+  audience: 'https://mcp.test/mcp',
   requiredScopes: ['finance:read'],
   backendUrl: 'http://backend.test',
   delegationAudience: 'easy-finance-backend',
@@ -29,7 +29,7 @@ const config = {
 function start(options = {}) {
   const calls = [];
   const backend = options.backend || { async queryReport(identity, accountId, query) { calls.push({ identity, accountId, query }); return { economic: { consumption: 260349016 }, metadata: { accountId } }; } };
-  const auth = options.auth || { async authenticate(request) { if (!request.headers.authorization) throw new AuthError(401, 'UNAUTHENTICATED', 'A bearer token is required.'); return { subject: 'user-1', scopes: ['finance:read'], claims: { participantId: 10 } }; }, challenge() { return 'Bearer realm="easy-finance-mcp"'; } };
+  const auth = options.auth || { async authenticate(request) { if (!request.headers.authorization) throw new AuthError(401, 'UNAUTHENTICATED', 'A bearer token is required.'); return { subject: 'user-1', scopes: ['finance:read'], claims: { participantId: 10 } }; }, challenge() { return 'Bearer realm="easy-finance-mcp", resource_metadata="https://mcp.test/.well-known/oauth-protected-resource"'; } };
   const events = [];
   const audit = createAuditSink((event) => events.push(event));
   const app = createApp({ config: { ...config, ...(options.config || {}) }, auth, backend, limiter: { allow: () => true }, audit });
@@ -57,15 +57,31 @@ test('publishes OAuth discovery with PKCE and protected resource metadata', asyn
   } finally { server.close(); }
 });
 
-test('requires bearer authentication and exposes read-only MCP tools', async () => {
+test('allows anonymous static MCP negotiation and exposes read-only OAuth tools', async () => {
   const { server, url } = await start();
   try {
-    const missing = await request(url, { jsonrpc: '2.0', id: 1, method: 'tools/list' });
-    assert.equal(missing.response.status, 401);
-    const listed = await request(url, { jsonrpc: '2.0', id: 2, method: 'tools/list' }, { authorization: 'Bearer oauth-token' });
+    const initialized = await request(url, { jsonrpc: '2.0', id: 1, method: 'initialize', params: { protocolVersion: '2025-03-26' } });
+    assert.equal(initialized.response.status, 200);
+    const notification = await fetch(`${url}/mcp`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ jsonrpc: '2.0', method: 'notifications/initialized' }) });
+    assert.equal(notification.status, 202);
+    const listed = await request(url, { jsonrpc: '2.0', id: 2, method: 'tools/list' });
     assert.equal(listed.response.status, 200);
-    assert.ok(listed.body.result.tools.some((tool) => tool.name === 'get_financial_report'));
+    assert.equal(listed.body.result.tools.length, 6);
+    assert.ok(listed.body.result.tools.every((tool) => tool.annotations.readOnlyHint === true));
+    assert.ok(listed.body.result.tools.every((tool) => tool._meta.securitySchemes[0].type === 'oauth2'));
     assert.ok(listed.body.result.tools.every((tool) => !tool.name.includes('create') && !tool.name.includes('confirm')));
+  } finally { server.close(); }
+});
+
+test('returns an MCP authentication result for financial calls without a bearer', async () => {
+  let backendCalls = 0;
+  const { server, url } = await start({ backend: { async queryReport() { backendCalls += 1; return {}; } } });
+  try {
+    const result = await request(url, { jsonrpc: '2.0', id: 99, method: 'tools/call', params: { name: 'get_financial_report', arguments: { accountId: 1, from: '2026-01-01', to: '2026-01-31' } } });
+    assert.equal(result.response.status, 200);
+    assert.equal(result.body.result.isError, true);
+    assert.match(result.body.result._meta['mcp/www_authenticate'], /resource_metadata/);
+    assert.equal(backendCalls, 0);
   } finally { server.close(); }
 });
 
@@ -98,13 +114,16 @@ test('propagates one correlation id to backend and strips private JWKS material'
 });
 
 test('rejects unexpected Origin and oversized JSON-RPC payloads', async () => {
-  const { server, url } = await start({ config: { allowedOrigins: ['https://allowed.example'], maxRequestBytes: 128 } });
+  const { server, url } = await start({ config: { allowedOrigins: ['https://allowed.example'], maxRequestBytes: 4096 } });
   try {
-    const origin = await request(url, { jsonrpc: '2.0', id: 12, method: 'tools/list' }, { authorization: 'Bearer oauth-token', origin: 'https://evil.example' });
+    const origin = await request(url, { jsonrpc: '2.0', id: 12, method: 'tools/call', params: { name: 'get_financial_report', arguments: { accountId: 1, from: '2026-01-01', to: '2026-01-31' } } }, { authorization: 'Bearer oauth-token', origin: 'https://evil.example' });
     assert.equal(origin.response.status, 403);
-    const large = await fetch(`${url}/mcp`, { method: 'POST', headers: { 'content-type': 'application/json', authorization: 'Bearer oauth-token' }, body: JSON.stringify({ jsonrpc: '2.0', id: 13, method: 'tools/list', padding: 'x'.repeat(500) }) });
-    assert.equal(large.status, 413);
   } finally { server.close(); }
+  const oversized = await start({ config: { maxRequestBytes: 128 } });
+  try {
+    const large = await fetch(`${oversized.url}/mcp`, { method: 'POST', headers: { 'content-type': 'application/json', authorization: 'Bearer oauth-token' }, body: JSON.stringify({ jsonrpc: '2.0', id: 13, method: 'tools/list', padding: 'x'.repeat(500) }) });
+    assert.equal(large.status, 413);
+  } finally { oversized.server.close(); }
 });
 
 test('requires production HTTPS, introspection and Origin allowlist', () => {

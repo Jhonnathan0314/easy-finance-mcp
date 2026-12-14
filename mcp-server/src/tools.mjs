@@ -5,7 +5,16 @@ export const TOOLS = [
   { name: 'get_cash_and_position', description: 'Consulta caja y posición financiera, preservando UNKNOWN.', sections: ['CASH', 'POSITION'] },
   { name: 'get_funds_goals_projects', description: 'Consulta fondos, metas y proyectos sin duplicar caja.', sections: ['FUNDS_GOALS', 'GOALS', 'PROJECTS'] },
   { name: 'get_forecast', description: 'Consulta proyección EF-17 sin persistir escenarios ni movimientos.', sections: ['FORECAST'] }
-].map(({ name, description, sections }) => ({ name, description, securitySchemes: [{ type: 'oauth2', scopes: ['finance:read'] }], inputSchema: { type: 'object', additionalProperties: false, required: ['accountId', 'from', 'to'], properties: { accountId: { type: 'integer', minimum: 1 }, from: { type: 'string', format: 'date' }, to: { type: 'string', format: 'date' }, asOf: { type: 'string', format: 'date' }, periodType: { type: 'string', enum: ['CALENDAR_MONTH', 'FINANCIAL_CYCLE', 'RETROSPECTIVE_CYCLE'] }, cycleStartDay: { type: 'integer', minimum: 1, maximum: 28 }, participantId: { type: 'integer', minimum: 1 }, categoryId: { type: 'integer', minimum: 1 }, categoryScope: { type: 'string', enum: ['LEAF', 'ROOT', 'TREE'] }, sections: { type: 'array', items: { type: 'string', enum: ['ECONOMIC', 'CASH', 'POSITION', 'CATEGORIES', 'BUDGETS', 'DEBTS', 'RECEIVABLES', 'CARDS', 'FUNDS_GOALS', 'GOALS', 'PROJECTS', 'ASSETS', 'FORECAST'] }, uniqueItems: true }, includeForecast: { type: 'boolean' }, forecastScenario: { type: 'string', enum: ['BASE', 'OPTIMISTIC', 'CONSERVATIVE'] }, forecastHorizon: { type: 'integer', enum: [3, 6, 12] } } }, sections }));
+].map(({ name, description, sections }) => ({
+  name,
+  description,
+  annotations: { readOnlyHint: true, destructiveHint: false, openWorldHint: false },
+  // Keep the top-level form for MCP clients that already consume it and add
+  // the OpenAI-compatible _meta form for per-tool OAuth discovery.
+  securitySchemes: [{ type: 'oauth2', scopes: ['finance:read'] }],
+  _meta: { securitySchemes: [{ type: 'oauth2', scopes: ['finance:read'] }] },
+  inputSchema: { type: 'object', additionalProperties: false, required: ['accountId', 'from', 'to'], properties: { accountId: { type: 'integer', minimum: 1 }, from: { type: 'string', format: 'date' }, to: { type: 'string', format: 'date' }, asOf: { type: 'string', format: 'date' }, periodType: { type: 'string', enum: ['CALENDAR_MONTH', 'FINANCIAL_CYCLE', 'RETROSPECTIVE_CYCLE'] }, cycleStartDay: { type: 'integer', minimum: 1, maximum: 28 }, participantId: { type: 'integer', minimum: 1 }, categoryId: { type: 'integer', minimum: 1 }, categoryScope: { type: 'string', enum: ['LEAF', 'ROOT', 'TREE'] }, sections: { type: 'array', items: { type: 'string', enum: ['ECONOMIC', 'CASH', 'POSITION', 'CATEGORIES', 'BUDGETS', 'DEBTS', 'RECEIVABLES', 'CARDS', 'FUNDS_GOALS', 'GOALS', 'PROJECTS', 'ASSETS', 'FORECAST'] }, uniqueItems: true }, includeForecast: { type: 'boolean' }, forecastScenario: { type: 'string', enum: ['BASE', 'OPTIMISTIC', 'CONSERVATIVE'] }, forecastHorizon: { type: 'integer', enum: [3, 6, 12] } } }, sections
+}));
 
 export function toolByName(name) { return TOOLS.find((tool) => tool.name === name); }
 
