@@ -116,7 +116,10 @@ test('delegates identity with an asymmetric assertion and never forwards the OAu
   await client.queryReport({ subject: 'user-1', scopes: ['finance:read'], claims: { participantId: 10 } }, 1, { from: '2026-01-01', to: '2026-01-31' });
   assert.equal(captured.headers.Authorization, undefined);
   assert.ok(captured.headers['X-EF-MCP-Delegation']);
-  assert.equal(decodeJwt(captured.headers['X-EF-MCP-Delegation']).account_id, '1');
+  const delegation = decodeJwt(captured.headers['X-EF-MCP-Delegation']);
+  assert.equal(delegation.account_id, '1');
+  assert.equal(typeof delegation.nbf, 'number');
+  assert.equal(typeof delegation.correlation_id, 'string');
 });
 
 test('rate limits by caller key without sharing buckets between accounts', () => {

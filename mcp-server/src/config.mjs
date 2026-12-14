@@ -19,6 +19,7 @@ export function loadConfig(env = process.env) {
     delegationPrivateJwk: env.MCP_DELEGATION_PRIVATE_JWK_JSON ? JSON.parse(env.MCP_DELEGATION_PRIVATE_JWK_JSON) : null,
     delegationPublicJwk: env.MCP_DELEGATION_PUBLIC_JWK_JSON ? JSON.parse(env.MCP_DELEGATION_PUBLIC_JWK_JSON) : null,
     delegationKeyId: env.MCP_DELEGATION_KEY_ID || undefined,
+    delegationAlgorithms: (env.MCP_DELEGATION_ALLOWED_ALGORITHMS || 'RS256').split(/[ ,]+/).filter(Boolean),
     rateLimitPerMinute: Math.max(1, Number(env.MCP_RATE_LIMIT_PER_MINUTE || 60)),
     allowedOrigins: (env.MCP_ALLOWED_ORIGINS || '').split(',').map((value) => value.trim()).filter(Boolean),
     backendMtlsRequired: String(env.MCP_BACKEND_MTLS_REQUIRED || 'true') === 'true',
@@ -38,6 +39,11 @@ export function assertProductionConfig(config, env = process.env) {
   if (config.delegationPrivateJwk?.kty === 'oct') {
     throw new Error('MCP delegation must use an asymmetric private key, not a shared secret.');
   }
+  const configuredAlgorithms = config.delegationAlgorithms || ['RS256'];
+  const allowed = new Set(['RS256', 'ES256']);
+  if (!configuredAlgorithms.length || configuredAlgorithms.some((algorithm) => !allowed.has(algorithm))) throw new Error('MCP delegation algorithms must be a non-empty subset of RS256/ES256.');
+  if (config.delegationPrivateJwk?.alg && !configuredAlgorithms.includes(config.delegationPrivateJwk.alg)) throw new Error('MCP delegation private key algorithm is not allowlisted.');
   if ((env.NODE_ENV || 'development') === 'production' && !config.delegationPublicJwk) throw new Error('MCP delegation public JWK is required in production.');
-  if ((env.NODE_ENV || 'development') === 'production' && config.backendMtlsRequired && !config.backendMtlsConfigured) throw new Error('Backend mTLS certificate, key and CA are required in production.');
+  if ((env.NODE_ENV || 'development') === 'production' && !config.backendMtlsRequired) throw new Error('Backend mTLS is mandatory in production.');
+  if ((env.NODE_ENV || 'development') === 'production' && !config.backendMtlsConfigured) throw new Error('Backend mTLS certificate, key and CA are required in production.');
 }
