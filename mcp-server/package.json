@@ -1,0 +1,16 @@
+{
+  "name": "easy-finance-ef20-mcp-read",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "EF-20A read-only MCP adapter for Easy Finance",
+  "engines": { "node": ">=20" },
+  "scripts": {
+    "start": "node src/server.mjs",
+    "test": "node --test"
+  },
+  "dependencies": {
+    "jose": "^6.1.0",
+    "undici": "^7.16.0"
+  }
+}

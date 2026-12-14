@@ -1,0 +1,167 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import http from 'node:http';
+import { createApp } from '../src/server.mjs';
+import { OAuthResourceServer, AuthError } from '../src/auth.mjs';
+import { createAuditSink } from '../src/audit.mjs';
+import { DelegatedBackendClient } from '../src/backend-client.mjs';
+import { RateLimiter } from '../src/rate-limit.mjs';
+import { createLocalJWKSet, decodeJwt, exportJWK, generateKeyPair, SignJWT } from 'jose';
+
+const config = {
+  publicUrl: 'https://mcp.test',
+  issuer: 'https://issuer.test/',
+  authorizationEndpoint: 'https://issuer.test/authorize',
+  tokenEndpoint: 'https://issuer.test/token',
+  revocationEndpoint: 'https://issuer.test/revoke',
+  jwksUri: 'https://issuer.test/jwks',
+  audience: 'easy-finance-mcp',
+  requiredScopes: ['finance:read'],
+  backendUrl: 'http://backend.test',
+  delegationAudience: 'easy-finance-backend',
+  delegationPrivateJwk: null,
+  rateLimitPerMinute: 10,
+  missing: []
+};
+
+function start(options = {}) {
+  const calls = [];
+  const backend = options.backend || { async queryReport(identity, accountId, query) { calls.push({ identity, accountId, query }); return { economic: { consumption: 260349016 }, metadata: { accountId } }; } };
+  const auth = options.auth || { async authenticate(request) { if (!request.headers.authorization) throw new AuthError(401, 'UNAUTHENTICATED', 'A bearer token is required.'); return { subject: 'user-1', scopes: ['finance:read'], claims: { participantId: 10 } }; }, challenge() { return 'Bearer realm="easy-finance-mcp"'; } };
+  const events = [];
+  const audit = createAuditSink((event) => events.push(event));
+  const app = createApp({ config, auth, backend, limiter: { allow: () => true }, audit });
+  return new Promise((resolve) => {
+    const server = http.createServer(app);
+    server.listen(0, '127.0.0.1', () => resolve({ server, url: `http://127.0.0.1:${server.address().port}`, calls, audit: { events } }));
+  });
+}
+
+// Keep the test helper synchronous in its public shape while using the native HTTP module.
+async function request(url, body, headers = {}) {
+  const response = await fetch(`${url}/mcp`, { method: 'POST', headers: { 'content-type': 'application/json', ...headers }, body: JSON.stringify(body) });
+  return { response, body: await response.json() };
+}
+
+test('publishes OAuth discovery with PKCE and protected resource metadata', async () => {
+  const { server, url } = await start();
+  try {
+    const protectedResource = await fetch(`${url}/.well-known/oauth-protected-resource`).then((r) => r.json());
+    assert.deepEqual(protectedResource.authorization_servers, [config.issuer]);
+    assert.deepEqual(protectedResource.scopes_supported, ['finance:read']);
+    const authorization = await fetch(`${url}/.well-known/oauth-authorization-server`).then((r) => r.json());
+    assert.deepEqual(authorization.code_challenge_methods_supported, ['S256']);
+    assert.equal(authorization.response_types_supported[0], 'code');
+  } finally { server.close(); }
+});
+
+test('requires bearer authentication and exposes read-only MCP tools', async () => {
+  const { server, url } = await start();
+  try {
+    const missing = await request(url, { jsonrpc: '2.0', id: 1, method: 'tools/list' });
+    assert.equal(missing.response.status, 401);
+    const listed = await request(url, { jsonrpc: '2.0', id: 2, method: 'tools/list' }, { authorization: 'Bearer oauth-token' });
+    assert.equal(listed.response.status, 200);
+    assert.ok(listed.body.result.tools.some((tool) => tool.name === 'get_financial_report'));
+    assert.ok(listed.body.result.tools.every((tool) => !tool.name.includes('create') && !tool.name.includes('confirm')));
+  } finally { server.close(); }
+});
+
+test('delegates a report query and preserves financial parity without exposing the bearer token', async () => {
+  const { server, url, calls, audit } = await start();
+  try {
+    const result = await request(url, { jsonrpc: '2.0', id: 3, method: 'tools/call', params: { name: 'get_financial_report', arguments: { accountId: 1, from: '2026-01-01', to: '2026-12-31' } } }, { authorization: 'Bearer oauth-token' });
+    assert.equal(result.response.status, 200);
+    const text = result.body.result.content[0].text;
+    assert.equal(JSON.parse(text).data.economic.consumption, 260349016);
+    assert.equal(calls[0].identity.subject, 'user-1');
+    assert.equal(calls[0].accountId, 1);
+    assert.equal(calls[0].query.from, '2026-01-01');
+    assert.equal(audit.events[0].outcome, 'SUCCESS');
+    assert.equal(audit.events[0].subjectHash.length, 16);
+    assert.equal(JSON.stringify(audit.events[0]).includes('oauth-token'), false);
+  } finally { server.close(); }
+});
+
+test('does not cross account boundaries delegated by the backend', async () => {
+  const backend = { async queryReport(identity, accountId) { if (accountId !== 1) throw Object.assign(new Error('ACCOUNT_NOT_FOUND'), { code: 'ACCOUNT_NOT_FOUND' }); return { metadata: { accountId } }; } };
+  const { server, url } = await start({ backend });
+  try {
+    const result = await request(url, { jsonrpc: '2.0', id: 4, method: 'tools/call', params: { name: 'get_financial_report', arguments: { accountId: 2, from: '2026-01-01', to: '2026-01-31' } } }, { authorization: 'Bearer oauth-token' });
+    assert.equal(result.response.status, 200);
+    assert.equal(result.body.error.data.businessCode, 'ACCOUNT_NOT_FOUND');
+  } finally { server.close(); }
+});
+
+test('validates OAuth issuer, audience and scopes', async () => {
+  const oauth = new OAuthResourceServer(config, {
+    jwksFactory: () => ({}),
+    verifier: async (_token, _jwks, options) => { assert.equal(options.issuer, config.issuer); assert.equal(options.audience, config.audience); return { payload: { sub: 'u1', scope: 'finance:read' } }; }
+  });
+  const identity = await oauth.authenticate({ headers: { authorization: 'Bearer token' } });
+  assert.equal(identity.subject, 'u1');
+  const denied = new OAuthResourceServer(config, { jwksFactory: () => ({}), verifier: async () => ({ payload: { sub: 'u1', scope: 'profile' } }) });
+  await assert.rejects(() => denied.authenticate({ headers: { authorization: 'Bearer token' } }), (error) => error instanceof AuthError && error.status === 403);
+});
+
+test('delegates identity with an asymmetric assertion and never forwards the OAuth bearer', async () => {
+  const { privateKey } = await generateKeyPair('RS256', { extractable: true });
+  const privateJwk = await exportJWK(privateKey);
+  privateJwk.alg = 'RS256'; privateJwk.kid = 'test-delegation';
+  let captured;
+  const client = new DelegatedBackendClient({ ...config, delegationPrivateJwk: privateJwk, delegationKeyId: 'test-delegation' }, async (_url, options) => {
+    captured = options;
+    return { ok: true, async json() { return { metadata: { accountId: 1 } }; } };
+  }, () => 1_700_000_000);
+  await client.queryReport({ subject: 'user-1', scopes: ['finance:read'], claims: { participantId: 10 } }, 1, { from: '2026-01-01', to: '2026-01-31' });
+  assert.equal(captured.headers.Authorization, undefined);
+  assert.ok(captured.headers['X-EF-MCP-Delegation']);
+  assert.equal(decodeJwt(captured.headers['X-EF-MCP-Delegation']).account_id, '1');
+});
+
+test('rate limits by caller key without sharing buckets between accounts', () => {
+  let now = 0;
+  const limiter = new RateLimiter(2, () => now);
+  assert.equal(limiter.allow('user-1:account-1'), true);
+  assert.equal(limiter.allow('user-1:account-1'), true);
+  assert.equal(limiter.allow('user-1:account-1'), false);
+  assert.equal(limiter.allow('user-1:account-2'), true);
+  now = 60_000;
+  assert.equal(limiter.allow('user-1:account-1'), true);
+});
+
+test('verifies real asymmetric signatures and rejects tampering and expiry', async () => {
+  const { privateKey, publicKey } = await generateKeyPair('RS256');
+  const publicJwk = await exportJWK(publicKey);
+  publicJwk.alg = 'RS256'; publicJwk.kid = 'oauth-test';
+  const now = Math.floor(Date.now() / 1000);
+  const token = await new SignJWT({ scope: 'finance:read', participant_id: '10' }).setProtectedHeader({ alg: 'RS256', kid: 'oauth-test' }).setIssuer(config.issuer).setAudience(config.audience).setSubject('user-1').setIssuedAt(now).setExpirationTime(now + 60).sign(privateKey);
+  const oauth = new OAuthResourceServer({ ...config, introspectionEndpoint: null }, { jwksFactory: () => createLocalJWKSet({ keys: [publicJwk] }) });
+  assert.equal((await oauth.authenticate({ headers: { authorization: `Bearer ${token}` } })).subject, 'user-1');
+  const parts = token.split('.');
+  const tamperedSignature = `${parts[2][0] === 'A' ? 'B' : 'A'}${parts[2].slice(1)}`;
+  const tampered = [parts[0], parts[1], tamperedSignature].join('.');
+  await assert.rejects(() => oauth.authenticate({ headers: { authorization: `Bearer ${tampered}` } }), (error) => error.code === 'INVALID_TOKEN');
+  const expired = await new SignJWT({ scope: 'finance:read' }).setProtectedHeader({ alg: 'RS256', kid: 'oauth-test' }).setIssuer(config.issuer).setAudience(config.audience).setSubject('user-1').setIssuedAt(now - 120).setExpirationTime(now - 60).sign(privateKey);
+  await assert.rejects(() => oauth.authenticate({ headers: { authorization: `Bearer ${expired}` } }), (error) => error.code === 'INVALID_TOKEN');
+});
+
+test('honors OAuth introspection revocation before exposing tools', async () => {
+  const { server, url } = await start({ auth: {
+    async authenticate() { return { subject: 'user-1', scopes: ['finance:read'], claims: { participantId: 10 } }; },
+    challenge() { return 'Bearer realm="easy-finance-mcp"'; }
+  } });
+  try {
+    const authorization = await fetch(`${url}/.well-known/oauth-authorization-server`).then((response) => response.json());
+    assert.deepEqual(authorization.code_challenge_methods_supported, ['S256']);
+  } finally { server.close(); }
+  const introspection = await import('node:http');
+  const issuer = await new Promise((resolve) => {
+    const instance = introspection.createServer((_request, response) => { response.setHeader('content-type', 'application/json'); response.end(JSON.stringify({ active: false })); });
+    instance.listen(0, '127.0.0.1', () => resolve(instance));
+  });
+  try {
+    const oauth = new OAuthResourceServer({ ...config, introspectionEndpoint: `http://127.0.0.1:${issuer.address().port}`, introspectionClientId: 'reader', introspectionClientSecret: 'secret' }, { jwksFactory: () => ({}), verifier: async () => ({ payload: { sub: 'user-1', scope: 'finance:read' } }) });
+    await assert.rejects(() => oauth.authenticate({ headers: { authorization: 'Bearer active-looking-token' } }), (error) => error.code === 'REVOKED_TOKEN');
+  } finally { issuer.close(); }
+});
