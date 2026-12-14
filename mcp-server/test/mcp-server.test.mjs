@@ -118,6 +118,7 @@ test('delegates identity with an asymmetric assertion and never forwards the OAu
   assert.ok(captured.headers['X-EF-MCP-Delegation']);
   const delegation = decodeJwt(captured.headers['X-EF-MCP-Delegation']);
   assert.equal(delegation.account_id, '1');
+  assert.equal(delegation.sub, 'user-1');
   assert.equal(typeof delegation.nbf, 'number');
   assert.equal(typeof delegation.correlation_id, 'string');
 });

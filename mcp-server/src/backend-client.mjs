@@ -30,7 +30,8 @@ export class DelegatedBackendClient {
     if (!identity.claims?.participantId) throw new BackendError(403, 'PARTICIPANT_ID_REQUIRED');
     const key = await importJWK(this.config.delegationPrivateJwk, this.config.delegationPrivateJwk.alg || 'RS256');
     const now = this.clock();
-    return new SignJWT({ sub: identity.subject, participant_id: String(identity.claims.participantId), account_id: String(accountId), scope: identity.scopes.join(' '), actor: 'mcp-read', correlation_id: randomUUID() })
+    const canonicalUserId = identity.claims?.userId ?? identity.subject;
+    return new SignJWT({ sub: String(canonicalUserId), participant_id: String(identity.claims.participantId), account_id: String(accountId), scope: identity.scopes.join(' '), actor: 'mcp-read', correlation_id: randomUUID() })
       .setProtectedHeader({ alg: this.config.delegationPrivateJwk.alg || 'RS256', kid: this.config.delegationKeyId })
       .setIssuer(this.config.publicUrl).setAudience(this.config.delegationAudience).setIssuedAt(now).setNotBefore(now).setExpirationTime(now + 60).setJti(randomUUID()).sign(key);
   }

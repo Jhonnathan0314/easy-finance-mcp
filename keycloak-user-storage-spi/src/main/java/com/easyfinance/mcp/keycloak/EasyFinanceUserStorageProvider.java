@@ -70,6 +70,10 @@ public final class EasyFinanceUserStorageProvider implements UserStorageProvider
             int separator = fullName.indexOf(' ');
             return separator < 0 ? "User" : fullName.substring(separator + 1).trim();
         }
+        @Override public String getFirstAttribute(String name) {
+            if ("ef_user_id".equals(name)) return value.userId().toString();
+            return super.getFirstAttribute(name);
+        }
         @Override public boolean isEmailVerified() { return true; }
         @Override public boolean isEnabled() { return true; }
     }
