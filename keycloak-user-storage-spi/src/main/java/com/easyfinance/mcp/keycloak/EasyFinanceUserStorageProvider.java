@@ -12,6 +12,7 @@ import org.keycloak.storage.UserStorageProviderFactory;
 import org.keycloak.storage.StorageId;
 import org.keycloak.storage.user.UserLookupProvider;
 import org.keycloak.storage.adapter.AbstractUserAdapterFederatedStorage;
+import org.keycloak.provider.ProviderConfigProperty;
 
 import java.net.URI;
 import java.net.http.HttpClient;
@@ -23,6 +24,7 @@ import javax.net.ssl.KeyManagerFactory;
 import javax.net.ssl.SSLContext;
 import javax.net.ssl.TrustManagerFactory;
 import java.time.Duration;
+import java.util.List;
 
 public final class EasyFinanceUserStorageProvider implements UserStorageProvider, UserLookupProvider, CredentialInputValidator {
     private final KeycloakSession session;
@@ -75,6 +77,15 @@ public final class EasyFinanceUserStorageProvider implements UserStorageProvider
     public static final class Factory implements UserStorageProviderFactory<EasyFinanceUserStorageProvider> {
         public static final String ID = "easy-finance-internal";
         @Override public String getId() { return ID; }
+        @Override public List<ProviderConfigProperty> getConfigProperties() {
+            return List.of(
+                    property("backendUrl", "Backend URL", "HTTPS base URL of the internal identity bridge."),
+                    property("backendMtlsRequired", "Require backend mTLS", "Must remain true outside isolated development."),
+                    property("backendMtlsKeyStore", "Client PKCS12 keystore", "External PKCS12 keystore containing the client certificate and key."),
+                    property("backendMtlsTrustStore", "Backend PKCS12 truststore", "External PKCS12 truststore containing the backend CA."),
+                    property("backendMtlsStorePassword", "PKCS12 password", "External secret used to open both stores.")
+            );
+        }
         @Override public EasyFinanceUserStorageProvider create(KeycloakSession session, ComponentModel model) {
             URI base = URI.create(model.get("backendUrl"));
             return new EasyFinanceUserStorageProvider(session, model, new EasyFinanceIdentityClient(client(model), new com.fasterxml.jackson.databind.ObjectMapper(), base));
@@ -116,6 +127,10 @@ public final class EasyFinanceUserStorageProvider implements UserStorageProvider
         private static String valueOrDefault(ComponentModel model, String name, String fallback) {
             String value = model.get(name);
             return value == null ? fallback : value;
+        }
+
+        private static ProviderConfigProperty property(String name, String label, String helpText) {
+            return new ProviderConfigProperty(name, label, helpText, ProviderConfigProperty.STRING_TYPE, null);
         }
     }
 }
