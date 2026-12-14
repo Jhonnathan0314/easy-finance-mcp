@@ -85,6 +85,19 @@ test('returns an MCP authentication result for financial calls without a bearer'
   } finally { server.close(); }
 });
 
+test('rejects disallowed Origin before parsing anonymous or authenticated MCP requests', async () => {
+  const { server, url } = await start({ config: { allowedOrigins: ['https://chatgpt.com'], maxRequestBytes: 128 } });
+  try {
+    const response = await fetch(`${url}/mcp`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', origin: 'https://evil.example' },
+      body: JSON.stringify({ jsonrpc: '2.0', id: 100, method: 'initialize', padding: 'x'.repeat(500) })
+    });
+    assert.equal(response.status, 403);
+    assert.equal((await response.json()).error, 'ORIGIN_NOT_ALLOWED');
+  } finally { server.close(); }
+});
+
 test('delegates a report query and preserves financial parity without exposing the bearer token', async () => {
   const { server, url, calls, audit } = await start();
   try {
