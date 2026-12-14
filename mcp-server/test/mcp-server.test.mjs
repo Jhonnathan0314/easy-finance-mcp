@@ -29,7 +29,7 @@ const config = {
 function start(options = {}) {
   const calls = [];
   const backend = options.backend || { async queryReport(identity, accountId, query) { calls.push({ identity, accountId, query }); return { economic: { consumption: 260349016 }, metadata: { accountId } }; } };
-  const auth = options.auth || { async authenticate(request) { if (!request.headers.authorization) throw new AuthError(401, 'UNAUTHENTICATED', 'A bearer token is required.'); return { subject: 'user-1', scopes: ['finance:read'], claims: { participantId: 10 } }; }, challenge() { return 'Bearer realm="easy-finance-mcp", resource_metadata="https://mcp.test/.well-known/oauth-protected-resource"'; } };
+  const auth = options.auth || { async authenticate(request) { if (!request.headers.authorization) throw new AuthError(401, 'UNAUTHENTICATED', 'A bearer token is required.'); return { subject: 'user-1', scopes: ['finance:read'], claims: { participantId: 10 } }; }, challenge({ error, errorDescription } = {}) { return `Bearer resource_metadata="https://mcp.test/.well-known/oauth-protected-resource"${error ? `, error="${error}"` : ''}${errorDescription ? `, error_description="${errorDescription}"` : ''}`; } };
   const events = [];
   const audit = createAuditSink((event) => events.push(event));
   const app = createApp({ config: { ...config, ...(options.config || {}) }, auth, backend, limiter: { allow: () => true }, audit });
@@ -80,8 +80,19 @@ test('returns an MCP authentication result for financial calls without a bearer'
     const result = await request(url, { jsonrpc: '2.0', id: 99, method: 'tools/call', params: { name: 'get_financial_report', arguments: { accountId: 1, from: '2026-01-01', to: '2026-01-31' } } });
     assert.equal(result.response.status, 200);
     assert.equal(result.body.result.isError, true);
-    assert.match(result.body.result._meta['mcp/www_authenticate'], /resource_metadata/);
+    assert.ok(Array.isArray(result.body.result._meta['mcp/www_authenticate']));
+    assert.match(result.body.result._meta['mcp/www_authenticate'][0], /resource_metadata/);
+    assert.match(result.body.result._meta['mcp/www_authenticate'][0], /error_description/);
     assert.equal(backendCalls, 0);
+  } finally { server.close(); }
+});
+
+test('returns Streamable HTTP protocol metadata for MCP negotiation', async () => {
+  const { server, url } = await start();
+  try {
+    const initialized = await request(url, { jsonrpc: '2.0', id: 21, method: 'initialize', params: { protocolVersion: '2025-03-26' } }, { accept: 'application/json, text/event-stream' });
+    assert.equal(initialized.response.headers.get('mcp-protocol-version'), '2025-03-26');
+    assert.equal(initialized.response.headers.get('content-type'), 'application/json; charset=utf-8');
   } finally { server.close(); }
 });
 

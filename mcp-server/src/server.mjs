@@ -28,6 +28,7 @@ export function createApp({ config = loadConfig(), auth, backend, limiter, audit
     try { body = await readJson(request, config.maxRequestBytes); }
     catch (error) { return json(response, error.code === 'PAYLOAD_TOO_LARGE' ? 413 : 400, { error: error.code || 'INVALID_JSON', correlationId }); }
     if (!body || body.jsonrpc !== '2.0' || typeof body.method !== 'string') return json(response, 400, rpcError(null, -32600, 'Invalid JSON-RPC request.'));
+    response.setHeader('MCP-Protocol-Version', body.params?.protocolVersion || '2025-03-26');
     const anonymousMethods = new Set(['initialize', 'notifications/initialized', 'tools/list']);
     if (anonymousMethods.has(body.method)) {
       try {
@@ -42,7 +43,7 @@ export function createApp({ config = loadConfig(), auth, backend, limiter, audit
       return json(response, 200, { jsonrpc: '2.0', id: body.id ?? null, result: {
         isError: true,
         content: [{ type: 'text', text: 'Authentication is required to call financial tools.' }],
-        _meta: { 'mcp/www_authenticate': oauth.challenge() }
+        _meta: { 'mcp/www_authenticate': [oauth.challenge({ error: 'invalid_token', errorDescription: 'Authentication is required to call financial tools.' })] }
       } });
     }
     const identity = await authenticate(oauth, request, response);

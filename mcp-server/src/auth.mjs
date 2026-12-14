@@ -13,8 +13,11 @@ export class OAuthResourceServer {
     this.jwks = jwksFactory(new URL(config.jwksUri));
   }
 
-  challenge() {
-    return `Bearer realm="easy-finance-mcp", resource_metadata="${this.config.publicUrl}/.well-known/oauth-protected-resource"`;
+  challenge({ error, errorDescription } = {}) {
+    const parts = [`resource_metadata="${this.config.publicUrl}/.well-known/oauth-protected-resource"`];
+    if (error) parts.push(`error="${escapeHeaderValue(error)}"`);
+    if (errorDescription) parts.push(`error_description="${escapeHeaderValue(errorDescription)}"`);
+    return `Bearer ${parts.join(', ')}`;
   }
 
   async authenticate(request, requiredScopes = this.config.requiredScopes) {
@@ -70,4 +73,8 @@ async function readJsonLimited(response, maxBytes) {
 
 export class AuthError extends Error {
   constructor(status, code, message) { super(message); this.status = status; this.code = code; }
+}
+
+function escapeHeaderValue(value) {
+  return String(value).replaceAll('\\', '\\\\').replaceAll('"', '\\"').replace(/[\r\n]/g, ' ');
 }
