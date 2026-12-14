@@ -6,9 +6,10 @@ function bearer(request) {
 }
 
 export class OAuthResourceServer {
-  constructor(config, { verifier = jwtVerify, jwksFactory = createRemoteJWKSet } = {}) {
+  constructor(config, { verifier = jwtVerify, jwksFactory = createRemoteJWKSet, fetchImpl = fetch } = {}) {
     this.config = config;
     this.verifier = verifier;
+    this.fetch = fetchImpl;
     this.jwks = jwksFactory(new URL(config.jwksUri));
   }
 
@@ -39,14 +40,32 @@ export class OAuthResourceServer {
       if (!this.config.introspectionClientId || !this.config.introspectionClientSecret) throw new AuthError(503, 'INTROSPECTION_NOT_CONFIGURED', 'Token introspection is not configured.');
       const basic = Buffer.from(`${this.config.introspectionClientId}:${this.config.introspectionClientSecret}`).toString('base64');
       const body = new URLSearchParams({ token });
-      const response = await fetch(this.config.introspectionEndpoint, { method: 'POST', headers: { 'content-type': 'application/x-www-form-urlencoded', authorization: `Basic ${basic}` }, body });
-      if (!response.ok || !(await response.json()).active) throw new AuthError(401, 'REVOKED_TOKEN', 'The access token is revoked or inactive.');
+      const controller = new AbortController();
+      const timeout = setTimeout(() => controller.abort(), this.config.oauthTimeoutMs || 3000);
+      try {
+        const response = await this.fetch(this.config.introspectionEndpoint, { method: 'POST', headers: { 'content-type': 'application/x-www-form-urlencoded', authorization: `Basic ${basic}` }, body, signal: controller.signal });
+        const introspection = await readJsonLimited(response, 64_000);
+        if (!response.ok || !introspection.active) throw new AuthError(401, 'REVOKED_TOKEN', 'The access token is revoked or inactive.');
+      } catch (error) {
+        if (error instanceof AuthError) throw error;
+        throw new AuthError(503, error?.name === 'AbortError' ? 'OAUTH_TIMEOUT' : 'OAUTH_UNAVAILABLE', 'The authorization server is unavailable.');
+      } finally { clearTimeout(timeout); }
     }
     return { subject, scopes: [...scopes], issuer: payload.iss, claims: {
       participantId: payload.participant_id ?? payload.participantId ?? payload.ef_participant_id ?? null,
       userId: payload.ef_user_id ?? payload.user_id ?? null
     } };
   }
+}
+
+async function readJsonLimited(response, maxBytes) {
+  let total = 0; const chunks = [];
+  for await (const chunk of response.body || []) {
+    total += chunk.length;
+    if (total > maxBytes) throw new AuthError(503, 'OAUTH_RESPONSE_TOO_LARGE', 'The authorization response is too large.');
+    chunks.push(chunk);
+  }
+  try { return JSON.parse(Buffer.concat(chunks).toString('utf8')); } catch { throw new AuthError(503, 'OAUTH_INVALID_RESPONSE', 'The authorization response is invalid.'); }
 }
 
 export class AuthError extends Error {

@@ -19,14 +19,17 @@ export function createApp({ config = loadConfig(), auth, backend, limiter, audit
     response.setHeader('X-Correlation-Id', correlationId);
     if (request.method === 'OPTIONS') { response.writeHead(204); return response.end(); }
     if (request.url === '/.well-known/oauth-protected-resource' && request.method === 'GET') return json(response, 200, { resource: `${config.publicUrl}/mcp`, authorization_servers: [config.issuer], scopes_supported: config.requiredScopes, bearer_methods_supported: ['header'] });
-    if (request.url === '/.well-known/jwks.json' && request.method === 'GET') return json(response, 200, { keys: config.delegationPublicJwk ? [config.delegationPublicJwk] : [] });
+    if (request.url === '/.well-known/jwks.json' && request.method === 'GET') return json(response, 200, { keys: config.delegationPublicJwk ? [publicJwk(config.delegationPublicJwk)] : [] });
     if (request.url === '/.well-known/oauth-authorization-server' && request.method === 'GET') return json(response, 200, { issuer: config.issuer, authorization_endpoint: config.authorizationEndpoint, token_endpoint: config.tokenEndpoint, revocation_endpoint: config.revocationEndpoint || undefined, response_types_supported: ['code'], grant_types_supported: ['authorization_code', 'refresh_token'], token_endpoint_auth_methods_supported: ['none', 'private_key_jwt'], code_challenge_methods_supported: ['S256'], scopes_supported: config.requiredScopes });
     if (request.url === '/health' && request.method === 'GET') return json(response, 200, { status: 'UP', mode: 'read-only' });
     if (request.url !== '/mcp' || request.method !== 'POST') return json(response, 404, { error: 'NOT_FOUND', correlationId });
     const identity = await authenticate(oauth, request, response);
     if (!identity) return;
+    if (request.headers.origin && config.allowedOrigins?.length && !config.allowedOrigins.includes(request.headers.origin)) return json(response, 403, { error: 'ORIGIN_NOT_ALLOWED', correlationId });
     if (!rateLimiter.allow(`${identity.subject}:${request.socket.remoteAddress || 'unknown'}`)) return json(response, 429, { error: 'RATE_LIMITED', correlationId });
-    const body = await readJson(request);
+    let body;
+    try { body = await readJson(request, config.maxRequestBytes); }
+    catch (error) { return json(response, error.code === 'PAYLOAD_TOO_LARGE' ? 413 : 400, { error: error.code || 'INVALID_JSON', correlationId }); }
     if (!body || body.jsonrpc !== '2.0' || typeof body.method !== 'string') return json(response, 400, rpcError(null, -32600, 'Invalid JSON-RPC request.'));
     try {
       const result = await dispatch(body, identity, backendClient, correlationId);
@@ -49,7 +52,7 @@ async function dispatch(body, identity, backend, correlationId) {
   if (body.method === 'tools/list') return { tools: TOOLS.map(({ sections, ...tool }) => tool) };
   if (body.method === 'tools/call') {
     const name = body.params?.name; const args = body.params?.arguments || {};
-    const data = await callTool(name, args, identity, backend);
+    const data = await callTool(name, args, identity, backend, correlationId);
     return { content: [{ type: 'text', text: JSON.stringify({ data, correlationId }) }], isError: false };
   }
   throw Object.assign(new Error('Method not found.'), { code: 'METHOD_NOT_FOUND' });
@@ -58,8 +61,13 @@ async function dispatch(body, identity, backend, correlationId) {
 async function authenticate(oauth, request, response) { try { return await oauth.authenticate(request); } catch (error) { if (error instanceof AuthError) { response.setHeader('WWW-Authenticate', oauth.challenge()); json(response, error.status, { error: error.code, message: error.message }); return null; } throw error; } }
 function json(response, status, body) { response.writeHead(status, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' }); response.end(JSON.stringify(body)); }
 function rpcError(id, code, message) { return { jsonrpc: '2.0', id, error: { code, message } }; }
-function publicMessage(code, fallback) { return ['BACKEND_QUERY_FAILED', 'DELEGATION_NOT_CONFIGURED', 'INTERNAL_ERROR'].includes(code) ? 'The financial query could not be completed.' : fallback; }
-function readJson(request) { return new Promise((resolve, reject) => { let raw = ''; request.on('data', (chunk) => { raw += chunk; if (raw.length > 1_000_000) reject(new Error('payload too large')); }); request.on('end', () => { try { resolve(JSON.parse(raw || '{}')); } catch { resolve(null); } }); request.on('error', reject); }); }
+function publicMessage(code, fallback) { return ['BACKEND_QUERY_FAILED', 'BACKEND_TIMEOUT', 'BACKEND_UNAVAILABLE', 'BACKEND_RESPONSE_TOO_LARGE', 'BACKEND_INVALID_RESPONSE', 'DELEGATION_NOT_CONFIGURED', 'INTERNAL_ERROR'].includes(code) ? 'The financial query could not be completed.' : fallback; }
+function readJson(request, maxBytes = 1_000_000) { return new Promise((resolve, reject) => { let raw = ''; let settled = false; request.on('data', (chunk) => { if (settled) return; raw += chunk; if (Buffer.byteLength(raw) > maxBytes) { settled = true; const error = new Error('payload too large'); error.code = 'PAYLOAD_TOO_LARGE'; reject(error); request.resume(); } }); request.on('end', () => { if (settled) return; try { settled = true; resolve(JSON.parse(raw || '{}')); } catch { settled = true; const error = new Error('invalid json'); error.code = 'INVALID_JSON'; reject(error); } }); request.on('error', (error) => { if (!settled) { settled = true; reject(error); } }); }); }
+
+function publicJwk(jwk) {
+  const allowed = ['kty', 'use', 'key_ops', 'alg', 'kid', 'x5c', 'x5t', 'x5t#S256', 'n', 'e', 'crv', 'x', 'y'];
+  return Object.fromEntries(Object.entries(jwk).filter(([key]) => allowed.includes(key)));
+}
 
 if (import.meta.url === `file://${process.argv[1]}`) {
   const config = loadConfig();

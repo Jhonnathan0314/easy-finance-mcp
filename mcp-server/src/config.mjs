@@ -27,13 +27,18 @@ export function loadConfig(env = process.env) {
     backendMtlsCertFile: env.MCP_BACKEND_MTLS_CERT_FILE || null,
     backendMtlsKeyFile: env.MCP_BACKEND_MTLS_KEY_FILE || null,
     backendMtlsCaFile: env.MCP_BACKEND_MTLS_CA_FILE || null,
+    backendTimeoutMs: Math.min(30_000, Math.max(500, Number(env.MCP_BACKEND_TIMEOUT_MS || 5000))),
+    oauthTimeoutMs: Math.min(10_000, Math.max(500, Number(env.MCP_OAUTH_TIMEOUT_MS || 3000))),
+    maxBackendResponseBytes: Math.min(16_000_000, Math.max(1024, Number(env.MCP_MAX_BACKEND_RESPONSE_BYTES || 8_000_000))),
+    maxRequestBytes: Math.min(2_000_000, Math.max(1024, Number(env.MCP_MAX_REQUEST_BYTES || 1_000_000))),
     missing
   };
   return config;
 }
 
 export function assertProductionConfig(config, env = process.env) {
-  if ((env.NODE_ENV || 'development') === 'production' && config.missing.length) {
+  const production = (env.NODE_ENV || 'development') === 'production';
+  if (production && config.missing.length) {
     throw new Error(`Missing production MCP configuration: ${config.missing.join(', ')}`);
   }
   if (config.delegationPrivateJwk?.kty === 'oct') {
@@ -43,7 +48,21 @@ export function assertProductionConfig(config, env = process.env) {
   const allowed = new Set(['RS256', 'ES256']);
   if (!configuredAlgorithms.length || configuredAlgorithms.some((algorithm) => !allowed.has(algorithm))) throw new Error('MCP delegation algorithms must be a non-empty subset of RS256/ES256.');
   if (config.delegationPrivateJwk?.alg && !configuredAlgorithms.includes(config.delegationPrivateJwk.alg)) throw new Error('MCP delegation private key algorithm is not allowlisted.');
-  if ((env.NODE_ENV || 'development') === 'production' && !config.delegationPublicJwk) throw new Error('MCP delegation public JWK is required in production.');
-  if ((env.NODE_ENV || 'development') === 'production' && !config.backendMtlsRequired) throw new Error('Backend mTLS is mandatory in production.');
-  if ((env.NODE_ENV || 'development') === 'production' && !config.backendMtlsConfigured) throw new Error('Backend mTLS certificate, key and CA are required in production.');
+  if (production && !config.delegationPublicJwk) throw new Error('MCP delegation public JWK is required in production.');
+  if (production && hasPrivateJwkMaterial(config.delegationPublicJwk)) throw new Error('MCP delegation public JWK must not contain private key material.');
+  if (production && !config.backendMtlsRequired) throw new Error('Backend mTLS is mandatory in production.');
+  if (production && !config.backendMtlsConfigured) throw new Error('Backend mTLS certificate, key and CA are required in production.');
+  if (production && !config.introspectionEndpoint) throw new Error('OAuth introspection is mandatory in production.');
+  if (production && (!config.introspectionClientId || !config.introspectionClientSecret)) throw new Error('OAuth introspection credentials are mandatory in production.');
+  if (production && !config.allowedOrigins?.length) throw new Error('MCP_ALLOWED_ORIGINS must be configured in production.');
+  if (production) {
+    for (const name of ['publicUrl', 'issuer', 'authorizationEndpoint', 'tokenEndpoint', 'jwksUri', 'backendUrl', 'introspectionEndpoint']) {
+      const value = config[name];
+      if (!value || new URL(value).protocol !== 'https:') throw new Error(`${name} must use HTTPS in production.`);
+    }
+  }
+}
+
+export function hasPrivateJwkMaterial(jwk) {
+  return Boolean(jwk && ['d', 'p', 'q', 'dp', 'dq', 'qi', 'k'].some((field) => Object.prototype.hasOwnProperty.call(jwk, field)));
 }

@@ -6,6 +6,8 @@ import { OAuthResourceServer, AuthError } from '../src/auth.mjs';
 import { createAuditSink } from '../src/audit.mjs';
 import { DelegatedBackendClient } from '../src/backend-client.mjs';
 import { RateLimiter } from '../src/rate-limit.mjs';
+import { assertProductionConfig } from '../src/config.mjs';
+import { toolByName, callTool } from '../src/tools.mjs';
 import { createLocalJWKSet, decodeJwt, exportJWK, generateKeyPair, SignJWT } from 'jose';
 
 const config = {
@@ -30,7 +32,7 @@ function start(options = {}) {
   const auth = options.auth || { async authenticate(request) { if (!request.headers.authorization) throw new AuthError(401, 'UNAUTHENTICATED', 'A bearer token is required.'); return { subject: 'user-1', scopes: ['finance:read'], claims: { participantId: 10 } }; }, challenge() { return 'Bearer realm="easy-finance-mcp"'; } };
   const events = [];
   const audit = createAuditSink((event) => events.push(event));
-  const app = createApp({ config, auth, backend, limiter: { allow: () => true }, audit });
+  const app = createApp({ config: { ...config, ...(options.config || {}) }, auth, backend, limiter: { allow: () => true }, audit });
   return new Promise((resolve) => {
     const server = http.createServer(app);
     server.listen(0, '127.0.0.1', () => resolve({ server, url: `http://127.0.0.1:${server.address().port}`, calls, audit: { events } }));
@@ -83,6 +85,39 @@ test('delegates a report query and preserves financial parity without exposing t
   } finally { server.close(); }
 });
 
+test('propagates one correlation id to backend and strips private JWKS material', async () => {
+  const captured = [];
+  const backend = { async queryReport(_identity, _accountId, _query, correlationId) { captured.push(correlationId); return { metadata: { accountId: 1 } }; } };
+  const { server, url } = await start({ backend, config: { delegationPublicJwk: { kty: 'RSA', kid: 'k1', alg: 'RS256', n: 'public', e: 'AQAB', d: 'private' } } });
+  try {
+    const jwks = await fetch(`${url}/.well-known/jwks.json`).then((r) => r.json());
+    assert.deepEqual(jwks.keys[0], { kty: 'RSA', kid: 'k1', alg: 'RS256', n: 'public', e: 'AQAB' });
+    await request(url, { jsonrpc: '2.0', id: 11, method: 'tools/call', params: { name: 'get_financial_report', arguments: { accountId: 1, from: '2026-01-01', to: '2026-01-31' } } }, { authorization: 'Bearer oauth-token', 'x-correlation-id': 'corr-single' });
+    assert.deepEqual(captured, ['corr-single']);
+  } finally { server.close(); }
+});
+
+test('rejects unexpected Origin and oversized JSON-RPC payloads', async () => {
+  const { server, url } = await start({ config: { allowedOrigins: ['https://allowed.example'], maxRequestBytes: 128 } });
+  try {
+    const origin = await request(url, { jsonrpc: '2.0', id: 12, method: 'tools/list' }, { authorization: 'Bearer oauth-token', origin: 'https://evil.example' });
+    assert.equal(origin.response.status, 403);
+    const large = await fetch(`${url}/mcp`, { method: 'POST', headers: { 'content-type': 'application/json', authorization: 'Bearer oauth-token' }, body: JSON.stringify({ jsonrpc: '2.0', id: 13, method: 'tools/list', padding: 'x'.repeat(500) }) });
+    assert.equal(large.status, 413);
+  } finally { server.close(); }
+});
+
+test('requires production HTTPS, introspection and Origin allowlist', () => {
+  const production = { ...config, missing: [], backendMtlsRequired: true, backendMtlsConfigured: true, delegationPublicJwk: { kty: 'RSA', n: 'n', e: 'AQAB' }, allowedOrigins: ['https://chatgpt.com'] };
+  assert.throws(() => assertProductionConfig({ ...production, introspectionEndpoint: null }, { NODE_ENV: 'production' }), /introspection/);
+  assert.throws(() => assertProductionConfig({ ...production, introspectionEndpoint: 'http://issuer/introspect', introspectionClientId: 'i', introspectionClientSecret: 's' }, { NODE_ENV: 'production' }), /HTTPS/);
+});
+
+test('matches EF-19 category aggregation schema and rejects invalid dates', async () => {
+  assert.deepEqual(toolByName('get_financial_report').inputSchema.properties.categoryScope.enum, ['LEAF', 'ROOT', 'TREE']);
+  await assert.rejects(() => callTool('get_financial_report', { accountId: 1, from: '2026-02-30', to: '2026-03-01' }, {}, {}), (error) => error.code === 'INVALID_QUERY');
+});
+
 test('does not cross account boundaries delegated by the backend', async () => {
   const backend = { async queryReport(identity, accountId) { if (accountId !== 1) throw Object.assign(new Error('ACCOUNT_NOT_FOUND'), { code: 'ACCOUNT_NOT_FOUND' }); return { metadata: { accountId } }; } };
   const { server, url } = await start({ backend });
@@ -119,6 +154,7 @@ test('delegates identity with an asymmetric assertion and never forwards the OAu
   const delegation = decodeJwt(captured.headers['X-EF-MCP-Delegation']);
   assert.equal(delegation.account_id, '1');
   assert.equal(delegation.sub, 'user-1');
+  assert.equal(delegation.correlation_id, captured.headers['X-Correlation-Id']);
   assert.equal(typeof delegation.nbf, 'number');
   assert.equal(typeof delegation.correlation_id, 'string');
 });
@@ -168,4 +204,20 @@ test('honors OAuth introspection revocation before exposing tools', async () => 
     const oauth = new OAuthResourceServer({ ...config, introspectionEndpoint: `http://127.0.0.1:${issuer.address().port}`, introspectionClientId: 'reader', introspectionClientSecret: 'secret' }, { jwksFactory: () => ({}), verifier: async () => ({ payload: { sub: 'user-1', scope: 'finance:read' } }) });
     await assert.rejects(() => oauth.authenticate({ headers: { authorization: 'Bearer active-looking-token' } }), (error) => error.code === 'REVOKED_TOKEN');
   } finally { issuer.close(); }
+});
+
+test('bounds OAuth introspection failures and timeouts without leaking upstream details', async () => {
+  const base = { ...config, introspectionEndpoint: 'https://issuer.test/introspect', introspectionClientId: 'reader', introspectionClientSecret: 'secret', oauthTimeoutMs: 500 };
+  const unavailable = new OAuthResourceServer(base, {
+    jwksFactory: () => ({}),
+    verifier: async () => ({ payload: { sub: 'user-1', scope: 'finance:read' } }),
+    fetchImpl: async () => { throw new Error('private upstream address'); }
+  });
+  await assert.rejects(() => unavailable.authenticate({ headers: { authorization: 'Bearer token' } }), (error) => error.code === 'OAUTH_UNAVAILABLE' && error.message === 'The authorization server is unavailable.');
+  const oversized = new OAuthResourceServer(base, {
+    jwksFactory: () => ({}),
+    verifier: async () => ({ payload: { sub: 'user-1', scope: 'finance:read' } }),
+    fetchImpl: async () => ({ ok: true, body: (async function* () { yield Buffer.alloc(64_001, 65); })() })
+  });
+  await assert.rejects(() => oversized.authenticate({ headers: { authorization: 'Bearer token' } }), (error) => error.code === 'OAUTH_RESPONSE_TOO_LARGE');
 });
