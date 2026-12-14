@@ -25,6 +25,8 @@ import javax.net.ssl.SSLContext;
 import javax.net.ssl.TrustManagerFactory;
 import java.time.Duration;
 import java.util.List;
+import java.util.Map;
+import java.util.HashMap;
 
 public final class EasyFinanceUserStorageProvider implements UserStorageProvider, UserLookupProvider, CredentialInputValidator {
     private final KeycloakSession session;
@@ -73,6 +75,11 @@ public final class EasyFinanceUserStorageProvider implements UserStorageProvider
         @Override public String getFirstAttribute(String name) {
             if ("ef_user_id".equals(name)) return value.userId().toString();
             return super.getFirstAttribute(name);
+        }
+        @Override public Map<String, List<String>> getAttributes() {
+            Map<String, List<String>> attributes = new HashMap<>(super.getAttributes());
+            attributes.put("ef_user_id", List.of(value.userId().toString()));
+            return attributes;
         }
         @Override public boolean isEmailVerified() { return true; }
         @Override public boolean isEnabled() { return true; }
