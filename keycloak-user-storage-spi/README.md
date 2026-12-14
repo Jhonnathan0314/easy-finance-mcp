@@ -18,3 +18,5 @@ El SPI debe:
 6. usar un cliente HTTPS con certificado, clave y CA montados como secretos externos.
 
 La implementación del adaptador Keycloak se versionará junto al servidor MCP cuando se cree el repositorio independiente `easy-finance-mcp`; no tendrá acceso a PostgreSQL financiero.
+
+La configuración del componente exige `backendMtlsRequired=true` (valor predeterminado), `backendMtlsKeyStore`, `backendMtlsTrustStore` y `backendMtlsStorePassword`. Los almacenes PKCS12 se montan externamente; las claves privadas y contraseñas no se versionan ni se incorporan a la imagen. `backendMtlsRequired=false` queda reservado para desarrollo aislado no productivo.

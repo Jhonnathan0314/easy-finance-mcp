@@ -15,6 +15,13 @@ import org.keycloak.storage.adapter.AbstractUserAdapterFederatedStorage;
 
 import java.net.URI;
 import java.net.http.HttpClient;
+import java.io.InputStream;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.security.KeyStore;
+import javax.net.ssl.KeyManagerFactory;
+import javax.net.ssl.SSLContext;
+import javax.net.ssl.TrustManagerFactory;
 import java.time.Duration;
 
 public final class EasyFinanceUserStorageProvider implements UserStorageProvider, UserLookupProvider, CredentialInputValidator {
@@ -61,8 +68,45 @@ public final class EasyFinanceUserStorageProvider implements UserStorageProvider
         @Override public String getId() { return ID; }
         @Override public EasyFinanceUserStorageProvider create(KeycloakSession session, ComponentModel model) {
             URI base = URI.create(model.get("backendUrl"));
-            return new EasyFinanceUserStorageProvider(session, model, new EasyFinanceIdentityClient(HttpClient.newBuilder().connectTimeout(Duration.ofSeconds(5)).build(), new com.fasterxml.jackson.databind.ObjectMapper(), base));
+            return new EasyFinanceUserStorageProvider(session, model, new EasyFinanceIdentityClient(client(model), new com.fasterxml.jackson.databind.ObjectMapper(), base));
         }
         @Override public void close() { }
+
+        private static HttpClient client(ComponentModel model) {
+            HttpClient.Builder builder = HttpClient.newBuilder().connectTimeout(Duration.ofSeconds(5));
+            if (Boolean.parseBoolean(valueOrDefault(model, "backendMtlsRequired", "true"))) {
+                try {
+                    char[] password = valueOrDefault(model, "backendMtlsStorePassword", "").toCharArray();
+                    KeyStore keyStore = KeyStore.getInstance("PKCS12");
+                    try (InputStream input = Files.newInputStream(Path.of(required(model, "backendMtlsKeyStore")))) { keyStore.load(input, password); }
+                    KeyManagerFactory keys = KeyManagerFactory.getInstance(KeyManagerFactory.getDefaultAlgorithm());
+                    keys.init(keyStore, password);
+
+                    KeyStore trustStore = KeyStore.getInstance("PKCS12");
+                    try (InputStream input = Files.newInputStream(Path.of(required(model, "backendMtlsTrustStore")))) { trustStore.load(input, password); }
+                    TrustManagerFactory trusts = TrustManagerFactory.getInstance(TrustManagerFactory.getDefaultAlgorithm());
+                    trusts.init(trustStore);
+
+                    SSLContext ssl = SSLContext.getInstance("TLS");
+                    ssl.init(keys.getKeyManagers(), trusts.getTrustManagers(), null);
+                    builder.sslContext(ssl);
+                    return builder.build();
+                } catch (Exception ex) {
+                    throw new IllegalStateException("Keycloak User Storage mTLS configuration is invalid.", ex);
+                }
+            }
+            return builder.build();
+        }
+
+        private static String required(ComponentModel model, String name) {
+            String value = model.get(name);
+            if (value == null || value.isBlank()) throw new IllegalStateException(name + " is required when backendMtlsRequired=true.");
+            return value;
+        }
+
+        private static String valueOrDefault(ComponentModel model, String name, String fallback) {
+            String value = model.get(name);
+            return value == null ? fallback : value;
+        }
     }
 }
